@@ -37,7 +37,7 @@ section() { printf '\n[ %s ]\n' "$1"; }
 printf '── seclog-linux %s diagnostics ──\n' "$SECLOG_VERSION"
 
 section "Prerequisites"
-for cmd in curl awk sort ss who getent timeout journalctl systemctl logger git; do
+for cmd in curl awk sort ss who getent timeout journalctl systemctl logger git flock; do
     if command -v "$cmd" >/dev/null 2>&1; then
         ok "$cmd found"
     else

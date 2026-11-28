@@ -61,7 +61,7 @@ instead of thousands.
 
 | Piece | Role |
 |---|---|
-| `seclog-monitor` | User service. Follows `journalctl -f -o json` for `sshd` / `sshd-session`, parses events in one long-lived awk, rate limits, pushes. Saves the journal cursor after every event, so a restart resumes where it stopped. |
+| `seclog-monitor` | User service. Follows `journalctl -f -o json` for `sshd`, `sshd-session` and `sshd-auth`, parses events in one long-lived awk, rate limits, pushes. Saves the journal cursor after every event, so a restart resumes where it stopped. |
 | `seclog-login` | Started from `.bashrc` on interactive SSH logins. Prints the banner. Only sends the push if you tell it to (`LOGIN_PUSH_SOURCE`). |
 | `seclog` | CLI: `status` (the banner, on demand, no push), `diagnose`, `update`, `restart`, `test-push`. |
 | `seclog-lib.sh` | Shared library: config parser, journal access, sshd line parser, geo lookup, report renderers, ntfy push. |
@@ -225,7 +225,7 @@ see [CHANGELOG.md](CHANGELOG.md).
 ## The monitor in detail
 
 - One pipeline for its whole lifetime: `journalctl -f -o json` filtered to
-  `sshd` and `sshd-session`, one awk that turns each record into a
+  `sshd`, `sshd-session` and `sshd-auth`, one awk that turns each record into a
   tab-separated event, and a bash loop that rate limits and pushes. A
   brute-force burst does not fork per line.
 - **Resumes after downtime.** The journal cursor of the last handled event is

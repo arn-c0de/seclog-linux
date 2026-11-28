@@ -17,7 +17,7 @@ SECLOG_LOGGER="$(command -v logger 2>/dev/null || true)"
 
 # journalctl matchers for the sshd daemon. Modern OpenSSH splits the per-session
 # work into `sshd-session`, older releases log everything as `sshd`.
-SECLOG_SSHD_MATCH=(_COMM=sshd-session _COMM=sshd)
+SECLOG_SSHD_MATCH=(_COMM=sshd-session _COMM=sshd _COMM=sshd-auth)
 
 # Every setting the config file may define. Anything else is ignored with a
 # warning, and nothing in the file is ever executed.
