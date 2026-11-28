@@ -36,6 +36,7 @@ for ((i = 1; i <= $#; i++)); do
 done
 body="$(cat)"
 printf '%s || %s\n' "$title" "${body//$'\n'/ | }" >> "$PUSHES"
+printf '200\n'
 EOF
     export JOURNAL_LOG="$BATS_TEST_TMPDIR/journal-log"
     : > "$JOURNAL_LOG"
@@ -114,7 +115,7 @@ EOF
     : > "$FEED"
     run_monitor
     grep -q -- '-q -n 0 --after-cursor=c=saved' "$JOURNALCTL_ARGS"
-    grep -q -- '-f --no-pager -o json --after-cursor=c=saved' "$JOURNALCTL_ARGS"
+    grep -q -- '-f --no-pager -o json --after-cursor=c=saved --no-tail' "$JOURNALCTL_ARGS"
 }
 
 @test "an unusable saved cursor is discarded and the monitor starts from now" {
@@ -153,4 +154,22 @@ NTFY_URL="http://YOUR_NTFY_HOST:2586/YOUR_TOPIC"
 EOF
     run bash "$REPO_ROOT/bin/seclog-monitor"
     [ "$status" -eq 78 ]
+}
+
+@test "an HTTP redirect does not open the failure suppression window" {
+    mock curl <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+if [[ -s $PUSHES ]]; then echo 200; else echo 302; fi
+echo attempt >> "$PUSHES"
+EOF
+    {
+        jrec 'Failed password for root from 203.0.113.9 port 1 ssh2' "$(now_us)" first
+        jrec 'Failed password for root from 203.0.113.9 port 2 ssh2' "$(now_us)" second
+    } > "$FEED"
+    run_monitor
+    [ "$(wc -l < "$PUSHES")" -eq 2 ]
+    grep -q 'push FAILED (HTTP 302)' "$JOURNAL_LOG"
+    [ "$(cat "$STATE/journal.cursor")" = second ]
+    [ "$(stat -c %a "$STATE")" = 700 ]
 }

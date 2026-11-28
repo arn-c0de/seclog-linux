@@ -5,10 +5,17 @@ All notable changes to seclog-linux. The format follows
 [semver](https://semver.org/) and every release is a signed, annotated git tag
 `vX.Y.Z` (see "Releasing" at the end).
 
-## [1.0.3] — unreleased
+## [1.0.3] — 2026-11-28
 
 Contains breaking changes. Read "Upgrading from 1.0.2 or earlier" in the
 README before updating.
+
+### Pre-release fixes
+- Update verification pins the exact SSH principal or the OpenPGP primary
+  fingerprint. Replace any OpenPGP email or partial SSH pin before updating.
+- Plaintext LAN exceptions require a local address or localhost. HTTP redirects
+  and failed sends no longer start a notification suppression window.
+- The monitor reads live events promptly on mawk and keeps its state private.
 
 ### Changed — breaking
 - **The config file is parsed, not sourced.** Lines are `KEY=value` with

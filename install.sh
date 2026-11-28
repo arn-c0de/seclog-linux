@@ -45,8 +45,20 @@ if (( BASH_VERSINFO[0] < 5 )); then
     exit 1
 fi
 
+# Check an existing config before changing permissions or installing commands.
+# Tightening a previously writable file cannot establish who wrote its contents.
+# shellcheck source=bin/seclog-lib.sh
+. "$SRC/bin/seclog-lib.sh"
+if [[ -L $CFG_DIR || -L $CFG_DIR/config ]] ||
+   { [[ -e $CFG_DIR ]] && ! seclog_path_is_trusted "$CFG_DIR"; } ||
+   { [[ -e $CFG_DIR/config ]] && { [[ ! -f $CFG_DIR/config ]] || ! seclog_path_is_trusted "$CFG_DIR/config"; }; }; then
+    printf 'Review or restore %s and its directory before installing. Check ownership, permissions and symlinks.\n' "$CFG_DIR/config" >&2
+    exit 1
+fi
+
 # ── Directories ──────────────────────────────────────────────────────────
-mkdir -p "$BIN_DIR" "$CFG_DIR" "$UNIT_DIR" "$CACHE_DIR" "$COMPLETION_DIR"
+mkdir -p "$BIN_DIR" "$UNIT_DIR" "$COMPLETION_DIR"
+(umask 077; mkdir -p "$CFG_DIR" "$CACHE_DIR")
 
 # ── Commands ─────────────────────────────────────────────────────────────
 for entry in "${COMMANDS[@]}"; do
@@ -60,12 +72,9 @@ done
 ok "installed bash completion to $COMPLETION_DIR"
 
 # ── Config (never overwritten) ───────────────────────────────────────────
-chmod 0700 "$CFG_DIR"
+chmod 0700 "$CFG_DIR" "$CACHE_DIR"
 if [[ -f $CFG_DIR/config ]]; then
     ok "config kept at $CFG_DIR/config"
-    # The config holds the ntfy token and the update trust settings, so write
-    # access to it steers what code this user ends up running. seclog refuses
-    # to start on a loose one; tighten it here instead of failing later.
     mode="$(stat -Lc '%a' "$CFG_DIR/config" 2>/dev/null || echo 600)"
     if (( 8#$mode & 8#077 )); then
         chmod 0600 "$CFG_DIR/config"
@@ -76,11 +85,6 @@ else
     ok "wrote $CFG_DIR/config — EDIT IT and set NTFY_URL"
 fi
 
-# From here on the freshly installed library does the checking. Since 1.0.3 the
-# config is parsed rather than sourced; an older config that relied on shell
-# expansion is reported line by line right here.
-# shellcheck source=bin/seclog-lib.sh
-. "$BIN_DIR/seclog-lib.sh"
 seclog_load_config
 
 # ── systemd user unit ────────────────────────────────────────────────────
@@ -91,8 +95,13 @@ ok "installed $UNIT_DIR/$SERVICE"
 if [[ -f $BASHRC ]] && grep -q '# seclog-linux:' "$BASHRC"; then
     tmp="$(mktemp)"
     awk '
-        /# seclog-linux:/ { skip = 2 }
-        skip > 0          { skip--; next }
+        $0 == "# seclog-linux: SSH login banner + push notification" ||
+        $0 == "# seclog-linux: show SSH security status + push on login" { hook = 1; next }
+        hook {
+            hook = 0
+            if ($0 ~ /^(if )?\[ -n "\$SSH_CONNECTION" \]/ &&
+                $0 ~ /"\$HOME\/\.local\/bin\/(seclog-login|ssh-login-notify\.sh)"/) next
+        }
                           { line[++n] = $0 }
         END {
             while (n > 0 && line[n] ~ /^[[:space:]]*$/) n--
@@ -133,6 +142,9 @@ if ! systemctl --user daemon-reload 2>/dev/null; then
     note "no systemd user session reachable (is XDG_RUNTIME_DIR set?) — the monitor was not started"
     printf '      log in through a regular session, or run: sudo loginctl enable-linger %s\n' "$USER"
     printf '      then: systemctl --user enable --now %s\n' "$SERVICE"
+elif ! seclog_ntfy_configured; then
+    systemctl --user enable "$SERVICE"
+    note "monitor enabled — configure NTFY_URL, then run seclog restart"
 elif systemctl --user enable --now "$SERVICE" >/dev/null 2>&1; then
     ok "$SERVICE is $(systemctl --user is-active "$SERVICE")"
 else

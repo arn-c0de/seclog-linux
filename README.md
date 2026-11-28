@@ -7,8 +7,7 @@
 ![License](https://img.shields.io/badge/license-MIT-f59e0b)
 
 Lightweight SSH login observability for Linux servers. Sends a push
-notification via [ntfy](https://ntfy.sh) on every SSH login and every failed
-attempt, and shows a live security banner when you log in. Runs entirely as
+notification via [ntfy](https://ntfy.sh) for successful and failed SSH logins, with configurable rate limits, and shows a live security banner when you log in. Runs entirely as
 your own user: no root, no agents, one systemd user service.
 
 **Kurz erklärt:** seclog-linux meldet dir per Push-Nachricht, wenn sich jemand
@@ -19,7 +18,7 @@ erfolgreichen Anmeldungen und die fehlgeschlagenen Versuche.
 
 ## What you get
 
-On every interactive SSH login, a banner:
+An interactive Bash session over SSH shows this banner:
 
 ```
 ── All active connections (4) ──
@@ -34,15 +33,15 @@ On every interactive SSH login, a banner:
   Apr 18 18:22:01   alice        203.0.113.55      US, United States
 
 ── ⚠ Failed SSH attempts (24 hours ago): 37 from 4 IP(s) ──
-   23x  Apr 18 03:14:00  45.134.26.12          user=root
-    8x  Apr 17 22:01:15  91.200.12.3           user=admin
+   23x  Apr 18 03:14:00  198.51.100.12          user=root
+    8x  Apr 17 22:01:15  192.0.2.3           user=admin
 ```
 
 The connections block shows **all** established TCP connections, grouped by
 app and remote target, with direction and country. Private ranges are
 labelled `[LAN]` without a lookup.
 
-On every login, a push:
+A successful login can trigger this push:
 
 ```
 SSH login: alice from 192.168.1.100
@@ -86,7 +85,7 @@ the journal and sees all of them.
 ## Quickstart
 
 ```bash
-git clone https://github.com/arn-c0de/seclog-linux.git ~/Projects/seclog-linux
+git clone --branch 1.0.3 https://github.com/arn-c0de/seclog-linux.git ~/Projects/seclog-linux
 cd ~/Projects/seclog-linux
 ./install.sh
 ```
@@ -139,7 +138,7 @@ The `seclog-diagnose`, `seclog-update` and `seclog-restart` names still work.
   "journal_readable": true,
   "connections": { "total": 4, "rows": [ { "direction": "in", "peer": "192.168.1.100", "port": 22, "process": "sshd-session", "count": 1, "geo": "[LAN]", "users": "alice" } ] },
   "logins": [ { "time": "2026-09-04T19:46:12+0200", "epoch": 1757007972, "user": "alice", "ip": "192.168.1.100", "geo": "[LAN]" } ],
-  "failures": { "lookback": "24 hours ago", "total": 37, "distinct_ips": 4, "rows": [ { "count": 23, "last": "2026-09-04T03:14:00+0200", "epoch": 1756948440, "ip": "45.134.26.12", "user": "root", "geo": "RU, Russia" } ] }
+  "failures": { "lookback": "24 hours ago", "total": 37, "distinct_ips": 4, "rows": [ { "count": 23, "last": "2026-09-04T03:14:00+0200", "epoch": 1756948440, "ip": "198.51.100.12", "user": "root", "geo": "RU, Russia" } ] }
 }
 ```
 
@@ -174,7 +173,7 @@ Every key, with its default and a description, is in
 | `SECLOG_REPO_DIR` | `~/Projects/seclog-linux` | Where the checkout lives. |
 | `ALLOW_CUSTOM_REPO_DIR` | `0` | Required to use a `SECLOG_REPO_DIR` other than the default. |
 | `EXPECTED_UPDATE_ORIGIN[_ALT]` | this repo | `origin` must match one of them. |
-| `UPDATE_SIGNER` | empty | Identity the release must be signed by. Required for `--yes`. |
+| `UPDATE_SIGNER` | empty | Exact SSH principal or full uppercase OpenPGP primary fingerprint. Required for OpenPGP and `--yes`. |
 
 After editing, run `seclog restart`.
 
@@ -231,8 +230,8 @@ see [CHANGELOG.md](CHANGELOG.md).
   brute-force burst does not fork per line.
 - **Resumes after downtime.** The journal cursor of the last handled event is
   saved in `~/.cache/seclog-linux/journal.cursor`. On start the monitor
-  validates it and continues from there, so events during a reboot or an
-  update are not lost. Events older than `REPLAY_MAX_AGE` are folded into the
+  resumes from it while the journal retains the record. A failed ntfy
+  delivery is logged locally. The next matching event can trigger a new push. Events older than `REPLAY_MAX_AGE` are folded into the
   suppressed counters instead of being pushed.
 - **Rate limit:** one failure push per source IP per `FAIL_RATELIMIT_WINDOW`;
   attempts in between are counted and reported in the next push.
@@ -252,22 +251,10 @@ see [CHANGELOG.md](CHANGELOG.md).
 
 ## Self-hosted ntfy
 
-Do not use the public `ntfy.sh` for this. Every push profiles the host, and on
-a public server the topic name is the only thing between the feed and
-strangers. A Raspberry Pi on your LAN is enough:
-
-```bash
-docker run -d --name ntfy --restart=always \
-  -v /path/to/ntfy-data:/etc/ntfy -v /path/to/ntfy-cache:/var/cache/ntfy \
-  -p 2586:80 binwiederhier/ntfy serve
-docker exec -it ntfy ntfy user add --role=admin admin
-docker exec ntfy ntfy token add --expires 0 admin
-```
-
-Use [`ntfy/server.yml.example`](ntfy/server.yml.example) as the server
-config: `auth-default-access: deny-all` and sane rate limits. Put TLS in front
-if it is reachable from outside the LAN; seclog refuses plaintext HTTP to
-non-local hosts. [docs/SETUP.md](docs/SETUP.md) walks through it step by step.
+SSH alerts include usernames, addresses and host details. The setup guide configures
+a self-hosted ntfy server with authentication enabled before first start, a
+topic-scoped publisher token and a separate reader account for the phone.
+[Self-hosted ntfy setup](docs/SETUP.md)
 
 ## Troubleshooting
 

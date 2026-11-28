@@ -34,6 +34,8 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
+UMask=0077
+CacheDirectoryMode=0700
 CacheDirectory=seclog-linux
 ReadWritePaths=%C/seclog-linux
 

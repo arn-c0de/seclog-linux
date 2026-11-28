@@ -73,7 +73,12 @@ seclog_path_is_trusted() {
 # Several of these values end up in an arithmetic context, where bash evaluates
 # what it finds rather than merely reading it.
 seclog_uint() {
-    [[ ${1:-} =~ ^[0-9]+$ ]] && { printf '%s' "$1"; return 0; }
+    local n="${1:-}"
+    n="${n#"${n%%[!0]*}"}"
+    if [[ ${1:-} =~ ^[0-9]+$ && ${#n} -le 18 ]]; then
+        printf '%s' "${n:-0}"
+        return 0
+    fi
     printf '%s' "$2"
 }
 
@@ -265,9 +270,10 @@ seclog_url_host() {
 # ntfy server, so it never goes into diagnostics output.
 seclog_mask_url() {
     local url="$1" scheme rest
-    [[ $url == *://* ]] || { printf '%s' "$url"; return 0; }
+    [[ $url == http://* || $url == https://* ]] || { printf '%s' "<invalid URL>"; return 0; }
     scheme="${url%%://*}"
     rest="${url#*://}"
+    rest="${rest%%[/?#]*}"
     rest="${rest##*@}"
     printf '%s://%s/<topic hidden>' "$scheme" "${rest%%/*}"
 }
@@ -397,6 +403,7 @@ seclog_curl_option() {
 # — and the bearer token travels in the same request. Refuse plaintext HTTP
 # unless the target is on the local network or the user accepted the risk.
 seclog_transport_ok() {
+    [[ ${NTFY_URL:-} != *[[:space:][:cntrl:]]* ]] || return 1
     case "${NTFY_URL:-}" in
         https://*) return 0 ;;
         http://*)  ;;
@@ -404,17 +411,32 @@ seclog_transport_ok() {
     esac
     [[ ${NTFY_ALLOW_PLAINTEXT:-0} == 1 ]] && return 0
 
-    local host
-    host="$(seclog_url_host "$NTFY_URL")"
-    [[ $host == localhost ]] && return 0
-    seclog_is_private_ip "$(seclog_normalize_ip "$host")"
+    local authority="${NTFY_URL#http://}" host octet
+    local ipv4='(0|[1-9][0-9]{0,2})'
+    local -a octets
+    authority="${authority%%[/?#]*}"
+    if [[ $authority =~ ^localhost(:[0-9]+)?$ ]]; then
+        return 0
+    elif [[ $authority =~ ^\[([[:xdigit:]:.]+)\](:[0-9]+)?$ ]]; then
+        host="$(seclog_normalize_ip "${BASH_REMATCH[1],,}")"
+    elif [[ $authority =~ ^([0-9.]+)(:[0-9]+)?$ ]]; then
+        host="${BASH_REMATCH[1]}"
+    else
+        return 1
+    fi
+    if [[ $host != *:* ]]; then
+        [[ $host =~ ^${ipv4}\.${ipv4}\.${ipv4}\.${ipv4}$ ]] || return 1
+        IFS=. read -ra octets <<<"$host"
+        for octet in "${octets[@]}"; do (( octet <= 255 )) || return 1; done
+    fi
+    seclog_is_private_ip "$host"
 }
 
 # seclog_push <title> <tags> <priority> <body>
 # Returns non-zero when ntfy is unconfigured, the transport is unsafe, or the
 # request fails. Every outcome is recorded through seclog_log.
 seclog_push() {
-    local title="$1" tags="$2" priority="$3" body="$4" proto err rc=0
+    local title="$1" tags="$2" priority="$3" body="$4" proto http_status rc=0
 
     if ! seclog_ntfy_configured; then
         seclog_log warning "push skipped, NTFY_URL is not configured: $title"
@@ -425,12 +447,20 @@ seclog_push() {
         return 1
     fi
 
+    if [[ $title$tags$priority${NTFY_TOKEN:-} == *[[:cntrl:]]* ]]; then
+        seclog_log err "push refused: control character in notification header"
+        return 1
+    fi
+    local -a proxy_args=()
+    if [[ $NTFY_URL == http://* && ${NTFY_ALLOW_PLAINTEXT:-0} != 1 ]]; then
+        proxy_args=(--noproxy '*')
+    fi
     proto="=https"
     [[ $NTFY_URL == http://* ]] && proto="=http,https"
 
     # URL, title, body and token all travel out of band: curl's argv is world
     # readable via /proc/<pid>/cmdline for every other local account.
-    err="$(curl \
+    http_status="$(curl --disable --globoff "${proxy_args[@]}" \
         --config <(
             seclog_curl_option url "$NTFY_URL"
             seclog_curl_option header "Title: $title"
@@ -440,15 +470,19 @@ seclog_push() {
                 seclog_curl_option header "Authorization: Bearer $NTFY_TOKEN"
             fi
         ) \
-        --fail --silent --show-error \
+        --fail --silent --output /dev/null --write-out '%{http_code}' \
         --max-time "$NTFY_TIMEOUT" \
         --proto "$proto" --proto-redir "$proto" \
-        --data-binary @- <<<"$body" 2>&1 >/dev/null)" || rc=$?
+        --data-binary @- <<<"$body" 2>/dev/null)" || rc=$?
+    if (( rc == 0 )) && [[ $http_status != 2[0-9][0-9] ]]; then
+        seclog_log err "push FAILED (HTTP $http_status): $title"
+        return 1
+    fi
 
     if (( rc == 0 )); then
         seclog_log info "push sent: $title"
     else
-        seclog_log err "push FAILED (curl exit $rc): $title${err:+ — $err}"
+        seclog_log err "push FAILED (curl exit $rc): $title"
     fi
     return "$rc"
 }
@@ -506,6 +540,7 @@ seclog_journal_restricted() {
 # sshd always writes the real peer as the *last* "<ip> port <n>" pair on the
 # line and only appends its own trailer after it ("ssh2", "[preauth]", a key
 # fingerprint), so scanning backwards from the end cannot be steered.
+# shellcheck disable=SC2016  # awk field references stay literal
 SECLOG_AWK_LIB='
 # String field `key` of the JSON object in $0, "" when missing or not a string
 # (journald emits non-UTF-8 and oversized fields as arrays or null). The
@@ -670,7 +705,12 @@ BEGIN { OFS = "\t" }
 
 # stdin: journalctl -o json lines. stdout: event rows as above.
 seclog_parse_events() {
-    awk "${SECLOG_AWK_LIB}${SECLOG_AWK_EVENTS}"
+    # mawk otherwise buffers pipe input until a block fills or the journal closes.
+    local -a options=()
+    if [[ $(awk -W version </dev/null 2>&1) == mawk* ]]; then
+        options=(-W interactive)
+    fi
+    awk "${options[@]}" "${SECLOG_AWK_LIB}${SECLOG_AWK_EVENTS}"
 }
 
 # ─────────────────────────────────────────────── established connections ──

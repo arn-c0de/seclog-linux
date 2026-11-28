@@ -135,7 +135,7 @@ It still carries the ntfy token and the update trust settings (expected
 origin, repository path, expected signer, update channel). Steering those is
 code execution one step removed, so seclog refuses to start when the file or
 its directory is owned by someone else or is writable by group or others. The
-installer tightens an existing config to `0600` and its directory to `0700`.
+installer checks an existing config and its directory before tightening the config to `0600` and its directory to `0700`.
 
 ## Update security model
 
@@ -155,7 +155,7 @@ the repository installer. The controls are:
   carry a good signature (`git verify-commit`). Neither has an off switch.
 - **Signer identity required** — "exit status 0" from the verifier is not
   enough. The signer identity has to be reported (`Good "git" signature for`
-  for SSH, `GOODSIG` for OpenPGP); for OpenPGP a key merely being in the
+  for SSH, `VALIDSIG` for OpenPGP); for OpenPGP a key merely being in the
   keyring is not a trust decision.
 - **Signer pinning** — when `UPDATE_SIGNER` is set, the reported identity must
   match it. `seclog-update --yes` refuses to run without it, so an unattended
@@ -185,14 +185,10 @@ git -C ~/Projects/seclog-linux config gpg.ssh.allowedSignersFile \
     ~/.config/seclog-linux/allowed_signers
 ```
 
-OpenPGP signing: import the maintainer's public key into the keyring. Note that
-a key merely being present in your keyring is not a trust decision, so with
-OpenPGP you should always pin:
-
-```
-# ~/.config/seclog-linux/config
-UPDATE_SIGNER="maintainer@example.com"
-```
+For OpenPGP, import the maintainer's public key and confirm its full primary
+fingerprint through an independent trusted channel. Set `UPDATE_SIGNER` to
+that exact uppercase fingerprint. Existing OpenPGP pins based on names or
+email addresses must be replaced before updating.
 
 Releases are cut as signed, annotated tags (`git tag -s vX.Y.Z`).
 `seclog diagnose` reports whether all of this is set up, under

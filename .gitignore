@@ -5,6 +5,8 @@ config/config
 *.env
 /.ntfy/
 .codex
+/.aws/
+/.agents/
 
 # Editor & OS junk
 *.swp

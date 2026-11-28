@@ -47,7 +47,7 @@ setup() { load_lib; }
 @test "seclog_mask_url hides the topic and userinfo but keeps scheme, host and port" {
     [ "$(seclog_mask_url https://ntfy.example.com/very-secret)" = 'https://ntfy.example.com/<topic hidden>' ]
     [ "$(seclog_mask_url 'http://u:p@10.0.0.1:2586/secret')" = 'http://10.0.0.1:2586/<topic hidden>' ]
-    [ "$(seclog_mask_url 'not a url')" = 'not a url' ]
+    [ "$(seclog_mask_url 'not a url')" = '<invalid URL>' ]
 }
 
 # ── transport policy ─────────────────────────────────────────────────────
@@ -96,6 +96,7 @@ for ((i = 1; i <= $#; i++)); do
     [[ ${!i} == --config ]] && { j=$((i + 1)); cat "${!j}" > "$MOCK_OUT/config"; }
 done
 cat > "$MOCK_OUT/body"
+printf '200\n'
 EOF
     export MOCK_OUT="$BATS_TEST_TMPDIR"
     NTFY_URL=https://ntfy.example.com/topic NTFY_TOKEN=tk_secret NTFY_TIMEOUT=5
@@ -142,4 +143,16 @@ EOF
     export TZ=UTC
     [ "$(seclog_fmt_iso 0)" = 1970-01-01T00:00:00+0000 ]
     [ "$(seclog_fmt_time 86400)" = '1970-01-02 00:00:00 UTC' ]
+}
+
+@test "plaintext exception requires a canonical local host" {
+    for authority in 10.example.test 10.0.0.256 010.0.0.1 192.168.example.test; do
+        run env NTFY_URL="http://$authority/topic" bash -c '. "$1"; seclog_transport_ok' _ "$REPO_ROOT/bin/seclog-lib.sh"
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test "URL masking removes query, fragment and topic containing @" {
+    [ "$(seclog_mask_url 'https://host/topic@private')" = 'https://host/<topic hidden>' ]
+    [ "$(seclog_mask_url 'https://host?token=private')" = 'https://host/<topic hidden>' ]
 }

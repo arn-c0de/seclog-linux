@@ -3,34 +3,44 @@
 The README covers the quick path. This is the long version: a self-hosted
 ntfy server, the phone subscription, the install and the checks.
 
+Start with the 1.0.3 checkout on the server:
+
+```bash
+git clone --branch 1.0.3 https://github.com/arn-c0de/seclog-linux.git ~/Projects/seclog-linux
+cd ~/Projects/seclog-linux
+```
+
 ## 1. Prepare ntfy (self-hosted)
 
 Run ntfy in Docker (official image):
 
 ```bash
 mkdir -p ~/ntfy-data ~/ntfy-cache
+cp ntfy/server.yml.example ~/ntfy-data/server.yml
+# Set base-url in ~/ntfy-data/server.yml before starting the server.
 docker run -d --name ntfy --restart=always \
-    -p 2586:80 \
+    -p 127.0.0.1:2586:80 \
     -v ~/ntfy-data:/etc/ntfy \
     -v ~/ntfy-cache:/var/cache/ntfy \
     binwiederhier/ntfy \
     serve --cache-file /var/cache/ntfy/cache.db
 ```
 
-Copy `ntfy/server.yml.example` to the container's config mount:
+The example binds the HTTP listener to loopback for a reverse proxy on the
+same host. For direct LAN access, bind the port to the server's LAN address
+and set `behind-proxy: false`.
+
+Create separate accounts for publishing alerts and reading them on your phone:
 
 ```bash
-docker exec ntfy sh -c 'cat > /etc/ntfy/server.yml' < ntfy/server.yml.example
-# Edit base-url to your real host, then:
-docker restart ntfy
+docker exec -it ntfy ntfy user add seclog-publisher
+docker exec -it ntfy ntfy user add seclog-reader
+docker exec ntfy ntfy access seclog-publisher ssh-login wo
+docker exec ntfy ntfy access seclog-reader ssh-login ro
+docker exec ntfy ntfy token add seclog-publisher
 ```
 
-Create an admin user and a never-expiring token:
-
-```bash
-docker exec -it ntfy ntfy user add --role=admin myuser     # prompts for a password
-docker exec ntfy ntfy token add --expires 0 myuser         # -> tk_... for NTFY_TOKEN
-```
+Use the publisher token for `NTFY_TOKEN` and the reader account on the phone. [ntfy access control](https://docs.ntfy.sh/config/#access-control-list-acl)
 
 If the server is reachable from outside your LAN, terminate TLS in front of it
 (Caddy, nginx, Traefik) and use the `https://` URL below. seclog refuses to
@@ -47,7 +57,6 @@ body profiles the host and the token rides along.
 ## 3. Install on the server
 
 ```bash
-git clone https://github.com/arn-c0de/seclog-linux.git ~/Projects/seclog-linux
 cd ~/Projects/seclog-linux
 ./install.sh
 ```

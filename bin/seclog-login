@@ -46,10 +46,10 @@ read -r client_ip client_port _server_ip _server_port <<<"$SSH_CONNECTION"
 
 # The `Accepted ...` line for this very session tells us how we authenticated.
 auth_line="$(seclog_journal -r "${SECLOG_SSHD_MATCH[@]}" |
-    awk -v user="$USER" -v ip="$client_ip" "$SECLOG_AWK_LIB"'
+    awk -v user="$USER" -v ip="$client_ip" -v port="$client_port" "$SECLOG_AWK_LIB"'
         {
             if (!use_message()) next
-            if ($1 == "Accepted" && $3 == "for" && $4 == user && $5 == "from" && $6 == ip) { print; exit }
+            if ($1 == "Accepted" && $3 == "for" && $4 == user && $5 == "from" && $6 == ip && $7 == "port" && $8 == port) { print; exit }
         }')"
 auth_method="$(awk "$SECLOG_AWK_LIB"'{ print auth_method(); exit }' <<<"$auth_line")"
 key_type="$(grep -oE 'ED25519|RSA|ECDSA|DSA' <<<"$auth_line" | head -1)"
@@ -59,7 +59,7 @@ auth_summary="${auth_method:-unknown}${key_type:+ $key_type}"
 sudo_hint=""
 id -nG 2>/dev/null | grep -qw sudo && sudo_hint=" (sudo)"
 
-if [[ $PUSH_METADATA_LEVEL == minimal ]]; then
+if [[ $PUSH_METADATA_LEVEL != full ]]; then
     body="$(printf 'User:   %s%s\nFrom:   %s:%s\nAuth:   %s\n\nActive sessions: %s (%s)\nFailed (%s): %s from %s IP(s)\n\nTime:   %s' \
         "$USER" "$sudo_hint" \
         "$client_ip" "$client_port" \

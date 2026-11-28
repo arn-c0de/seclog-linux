@@ -40,8 +40,13 @@ echo "✓ bash completion removed"
 if [[ -f $BASHRC ]] && grep -q '# seclog-linux:' "$BASHRC"; then
     tmp="$(mktemp)"
     awk '
-        /# seclog-linux:/ { skip = 2 }
-        skip > 0          { skip--; next }
+        $0 == "# seclog-linux: SSH login banner + push notification" ||
+        $0 == "# seclog-linux: show SSH security status + push on login" { hook = 1; next }
+        hook {
+            hook = 0
+            if ($0 ~ /^(if )?\[ -n "\$SSH_CONNECTION" \]/ &&
+                $0 ~ /"\$HOME\/\.local\/bin\/(seclog-login|ssh-login-notify\.sh)"/) next
+        }
                           { line[++n] = $0 }
         END {
             while (n > 0 && line[n] ~ /^[[:space:]]*$/) n--

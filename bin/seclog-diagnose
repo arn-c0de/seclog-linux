@@ -192,6 +192,8 @@ if [[ -d $repo/.git ]]; then
 
     if [[ -n ${UPDATE_SIGNER:-} ]]; then
         ok "UPDATE_SIGNER pinned: $UPDATE_SIGNER"
+    elif [[ $sig_format == openpgp ]]; then
+        warning "OpenPGP updates require the maintainer's full primary fingerprint in UPDATE_SIGNER"
     else
         warning "UPDATE_SIGNER is not set — any identity your git trust store accepts can ship you code"
         warning "  fix: add UPDATE_SIGNER=\"<the maintainer's signing identity>\" to $SECLOG_CONFIG"

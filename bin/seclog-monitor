@@ -40,8 +40,9 @@ if ! seclog_transport_ok; then
     exit "$EX_CONFIG"
 fi
 
+umask 077
 STATE_DIR="$SECLOG_STATE_DIR"
-if ! mkdir -p "$STATE_DIR"; then
+if ! mkdir -p "$STATE_DIR" || ! chmod 0700 "$STATE_DIR"; then
     seclog_log err "cannot create state directory $STATE_DIR — rate limiting would be disabled"
     exit "$EX_CONFIG"
 fi
@@ -64,7 +65,7 @@ if [[ -s $CURSOR_FILE ]]; then
     IFS= read -r saved_cursor <"$CURSOR_FILE" || saved_cursor=""
     if [[ -n $saved_cursor ]] &&
         journalctl -q -n 0 --after-cursor="$saved_cursor" "${SECLOG_SSHD_MATCH[@]}" >/dev/null 2>&1; then
-        start_args=(--after-cursor="$saved_cursor")
+        start_args=(--after-cursor="$saved_cursor" --no-tail)
         seclog_log notice "resuming from the saved journal cursor"
     else
         seclog_log warning "saved journal cursor is unusable, starting from now"
@@ -82,8 +83,8 @@ read_state() {
     state_stamp=0; state_count=0
     [[ -f $file ]] || return 0
     read -r stamp count <"$file" || return 0
-    [[ ${stamp:-} =~ ^[0-9]+$ ]] && state_stamp="$stamp"
-    [[ ${count:-} =~ ^[0-9]+$ ]] && state_count="$count"
+    [[ ${stamp:-} =~ ^(0|[1-9][0-9]{0,17})$ ]] && state_stamp="$stamp"
+    [[ ${count:-} =~ ^(0|[1-9][0-9]{0,17})$ ]] && state_count="$count"
     return 0
 }
 
@@ -94,12 +95,7 @@ save_cursor() {
 
 stale=0
 
-journalctl -f --no-pager -o json "${start_args[@]}" "${SECLOG_SSHD_MATCH[@]}" 2>/dev/null |
-    seclog_parse_events |
-while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
-    [[ -n ${ip:-} ]] || continue
-    save_cursor "$cursor"
-
+handle_event() {
     now="$EPOCHSECONDS"
     # The IP is already validated by the parser; the substitution is belt and
     # braces so a state file can never escape the directory.
@@ -115,7 +111,7 @@ while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
             read_state "$state"
             printf '%s %s\n' "$state_stamp" "$(( state_count + 1 ))" >"$state"
         fi
-        continue
+        return 0
     fi
     if (( stale > 0 )); then
         seclog_log notice "skipped $stale event(s) older than ${REPLAY_MAX_AGE}s while catching up"
@@ -125,14 +121,13 @@ while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
     when="$(seclog_fmt_time "$epoch")"
 
     if [[ $kind == ok ]]; then
-        [[ $LOGIN_PUSH_SOURCE == monitor || $LOGIN_PUSH_SOURCE == both ]] || continue
+        [[ $LOGIN_PUSH_SOURCE == monitor || $LOGIN_PUSH_SOURCE == both ]] || return 0
 
         # Collapse bursts from the same account and address — one rsync run or
         # a scp loop opens many short sessions.
         state="$STATE_DIR/login-${safe_ip}-${user}"
         read_state "$state"
-        (( now - state_stamp < LOGIN_DEDUP_WINDOW )) && continue
-        printf '%s 0\n' "$now" >"$state"
+        (( now - state_stamp < LOGIN_DEDUP_WINDOW )) && return 0
 
         body="$(printf 'User:   %s\nFrom:   %s\nAuth:   %s\nOrigin: %s\nHost:   %s\nTime:   %s' \
             "$user" \
@@ -142,8 +137,10 @@ while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
             "$HOSTNAME" \
             "$when")"
 
-        seclog_push "SSH login: $user from $ip" "warning,key" "high" "$body" || true
-        continue
+        if seclog_push "SSH login: $user from $ip" "warning,key" "high" "$body"; then
+            printf '%s 0\n' "$now" >"$state"
+        fi
+        return 0
     fi
 
     # State file per IP: "<epoch of last push> <attempts suppressed since>".
@@ -152,9 +149,8 @@ while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
 
     if (( now - state_stamp < FAIL_RATELIMIT_WINDOW )); then
         printf '%s %s\n' "$state_stamp" "$(( state_count + 1 ))" >"$state"
-        continue
+        return 0
     fi
-    printf '%s 0\n' "$now" >"$state"
 
     body="$(printf 'Reason: %s\nIP:     %s\nOrigin: %s\nUser:   %s\nSuppressed since last push: %s\nTime:   %s' \
         "$reason" \
@@ -164,7 +160,18 @@ while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
         "$state_count" \
         "$when")"
 
-    seclog_push "SSH FAILED: $user from $ip" "skull,warning" "high" "$body" || true
+    if seclog_push "SSH FAILED: $user from $ip" "skull,warning" "high" "$body"; then
+        printf '%s 0\n' "$now" >"$state"
+    fi
+}
+
+journalctl -f --no-pager -o json "${start_args[@]}" "${SECLOG_SSHD_MATCH[@]}" 2>/dev/null |
+    seclog_parse_events |
+while IFS=$'\t' read -r kind user ip port reason epoch cursor; do
+    [[ -n ${ip:-} ]] || continue
+
+    handle_event
+    save_cursor "$cursor" || exit 1
 done
 
 # The pipeline only ends when journalctl goes away; that is a failure worth a

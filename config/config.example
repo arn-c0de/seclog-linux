@@ -92,11 +92,7 @@ ALLOW_CUSTOM_REPO_DIR=0
 EXPECTED_UPDATE_ORIGIN="https://github.com/arn-c0de/seclog-linux.git"
 EXPECTED_UPDATE_ORIGIN_ALT="git@github.com:arn-c0de/seclog-linux.git"
 
-# The identity the release tag or commit must be signed by, matched as a
-# substring of what git reports — the principal from your allowed_signers file
-# for SSH signatures, or the key uid for OpenPGP.
-#
-# Leave it empty and any identity your git trust store happens to accept can
-# ship you code; `seclog-update --yes` refuses to run unattended without it.
+# Use the exact SSH principal from allowed_signers or the uppercase primary
+# OpenPGP key fingerprint. OpenPGP and unattended updates require a pin.
 # See "Signed update verification" in SECURITY.md for the full setup.
 UPDATE_SIGNER=""

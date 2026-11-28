@@ -41,7 +41,7 @@ CHANNEL_OVERRIDE=""
 while (( $# )); do
     case "$1" in
         -y|--yes)   ASSUME_YES=1 ;;
-        --channel)  CHANNEL_OVERRIDE="${2:-}"; shift ;;
+        --channel)  [[ -n ${2:-} ]] || { usage >&2; exit 2; }; CHANNEL_OVERRIDE="$2"; shift ;;
         --channel=*) CHANNEL_OVERRIDE="${1#*=}" ;;
         -h|--help)  usage; exit 0 ;;
         *) printf 'seclog-update: unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -62,8 +62,7 @@ EXPECTED_ORIGINS=(
 CHANNEL="${CHANNEL_OVERRIDE:-$UPDATE_CHANNEL}"
 
 # Identity the target must be signed by. For SSH signing this is the principal
-# from the allowed_signers file, for OpenPGP the uid on the key. Matched as a
-# substring so either an e-mail or a full uid works.
+# from the allowed_signers file, for OpenPGP the primary key fingerprint.
 UPDATE_SIGNER="${UPDATE_SIGNER:-}"
 
 die() { printf 'seclog-update: %s\n' "$*" >&2; exit 1; }
@@ -85,6 +84,9 @@ if [[ -n ${SECLOG_REPO_DIR:-} && $repo != "$expected_repo" && $ALLOW_CUSTOM_REPO
 fi
 
 cd -- "$repo"
+exec {lock_fd}>"$(git rev-parse --git-path seclog-update.lock)"
+flock -n "$lock_fd" || die "another update is running"
+pending_file="$(git rev-parse --git-path seclog-update.pending)"
 
 # GitHub hands out both forms; a trailing ".git" or "/" is not a different repo.
 normalize_origin() { local o="${1%/}"; printf '%s' "${o%.git}"; }
@@ -117,7 +119,8 @@ if [[ $CHANNEL == release ]]; then
     target_tag="$(git tag --list --merged "origin/$branch" --sort=-v:refname |
         grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)"
     [[ -n $target_tag ]] || die "no release tag (vX.Y.Z) is reachable from origin/$branch"$'\n'"  either the maintainer has not tagged a release on this branch yet, or set UPDATE_CHANNEL=branch to follow signed commits"
-    remote_commit="$(git rev-parse "$target_tag^{commit}")"
+    tag_object="$(git rev-parse "refs/tags/$target_tag")"
+    remote_commit="$(git rev-parse "$tag_object^{commit}")"
     target_label="$target_tag"
 else
     remote_commit="$(git rev-parse "origin/$branch")"
@@ -125,11 +128,13 @@ else
 fi
 remote_short="$(git rev-parse --short "$remote_commit")"
 
-if [[ $local_commit == "$remote_commit" ]]; then
+pending=""
+[[ ! -f $pending_file ]] || read -r pending < "$pending_file"
+if [[ $local_commit == "$remote_commit" && $pending != "$remote_commit" ]]; then
     printf 'Update:  already up to date (%s)\n' "$target_label"
     exit 0
 fi
-if git merge-base --is-ancestor "$remote_commit" "$local_commit"; then
+if [[ $local_commit != "$remote_commit" ]] && git merge-base --is-ancestor "$remote_commit" "$local_commit"; then
     printf 'Update:  checkout is ahead of %s (%s); nothing to do\n' "$target_label" "$remote_short"
     exit 0
 fi
@@ -146,17 +151,16 @@ printf 'Target:  %s (%s)%s\n' "$remote_short" "$(git log -1 --pretty=%s "$remote
 verify_output=""
 verify_status=0
 if [[ -n $target_tag ]]; then
-    verify_output="$(git verify-tag --raw "$target_tag" 2>&1)" || verify_status=$?
+    verify_output="$(LC_ALL=C git verify-tag --raw "$tag_object" 2>&1)" || verify_status=$?
     verified_what="tag $target_tag"
 else
-    verify_output="$(git verify-commit --raw "$remote_commit" 2>&1)" || verify_status=$?
+    verify_output="$(LC_ALL=C git verify-commit --raw "$remote_commit" 2>&1)" || verify_status=$?
     verified_what="commit $remote_short"
 fi
 
 signer="$(awk '
     /^Good "git" signature for / { sub(/^Good "git" signature for /, ""); sub(/ with .*/, ""); print; exit }
-    /^gpg: Good signature from "/ { sub(/^gpg: Good signature from "/, ""); sub(/".*/, ""); print; exit }
-    /^\[GNUPG:\] GOODSIG /       { sub(/^\[GNUPG:\] GOODSIG [0-9A-Fa-f]+ /, ""); print; exit }
+    /^\[GNUPG:\] VALIDSIG / { print (NF >= 12 ? $12 : $3); exit }
 ' <<<"$verify_output")"
 
 if (( verify_status != 0 )) || [[ -z $signer ]]; then
@@ -178,8 +182,12 @@ HINT
     exit 1
 fi
 
+if [[ $verify_output == *'[GNUPG:] VALIDSIG '* && -z $UPDATE_SIGNER ]]; then
+    die "OpenPGP updates require UPDATE_SIGNER to contain the primary key fingerprint"
+fi
+
 if [[ -n $UPDATE_SIGNER ]]; then
-    if [[ $signer != *"$UPDATE_SIGNER"* ]]; then
+    if [[ $signer != "$UPDATE_SIGNER" ]]; then
         printf 'VERIFIED: no — signed by an unexpected identity, aborting\n' >&2
         printf '  expected: %s\n  got:      %s\n' "$UPDATE_SIGNER" "$signer" >&2
         exit 1
@@ -202,18 +210,24 @@ fi
 printf 'Updating: %s -> %s\n' "$local_short" "$remote_short"
 # Fast-forward to the exact commit that was verified, never to whatever the
 # ref points at by now.
+checkout_changes="$(git status --porcelain --untracked-files=normal)"
+[[ -z $checkout_changes ]] || die "commit or move local changes before updating"
+printf '%s\n' "$remote_commit" > "$pending_file.tmp"
+mv -f -- "$pending_file.tmp" "$pending_file"
 git merge --ff-only "$remote_commit"
+[[ $(git rev-parse HEAD) == "$remote_commit" ]] || die "checkout moved during update"
 
 bash "$installer"
 
 systemctl --user daemon-reload
 systemctl --user restart "$SERVICE"
+rm -f -- "$pending_file"
 
 # ── 5. Announce ──────────────────────────────────────────────────────────
 new_short="$(git rev-parse --short HEAD)"
 subject="$(git log -1 --pretty=%s HEAD)"
-ip="$(hostname -I 2>/dev/null | awk '{ print $1 }')"
-[[ -z $ip ]] && ip="$(ip route get 1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')"
+ip="$(hostname -I 2>/dev/null | awk '{ print $1 }' || true)"
+[[ -z $ip ]] && ip="$(ip route get 1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }' || true)"
 
 body="$(printf 'Host:    %s\nIP:      %s\nBranch:  %s\nRelease: %s\nFrom:    %s\nTo:      %s\nCommit:  %s\nSigner:  %s\nTime:    %s' \
     "$HOSTNAME" "${ip:-unknown}" "$branch" "${target_tag:-(branch tip)}" "$local_short" "$new_short" \
