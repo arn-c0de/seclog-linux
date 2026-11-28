@@ -11,6 +11,12 @@ notification via [ntfy](https://ntfy.sh) on every SSH login and every failed
 attempt, and shows a live security banner when you log in. Runs entirely as
 your own user: no root, no agents, one systemd user service.
 
+**Kurz erklärt:** seclog-linux meldet dir per Push-Nachricht, wenn sich jemand
+per SSH auf deinem Linux-Server anmeldet oder eine Anmeldung fehlschlägt.
+Beim Einloggen siehst du im Terminal die aktiven Verbindungen, die letzten
+erfolgreichen Anmeldungen und die fehlgeschlagenen Versuche.
+[Zur Installationsanleitung (Englisch)](docs/SETUP.md)
+
 ## What you get
 
 On every interactive SSH login, a banner:
